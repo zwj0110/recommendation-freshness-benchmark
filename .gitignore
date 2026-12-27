@@ -1,0 +1,29 @@
+# Python environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Local raw datasets (never commit MIND archives or extracted TSVs)
+data/raw/*
+!data/raw/.gitkeep
+*.zip
+*.tsv
+
+# Local logs, temporary caches, and user-level scratch files
+*.log
+*.parquet
+*.pkl
+*.npz
+tmp/
+cache/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

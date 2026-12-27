@@ -1,0 +1,43 @@
+[protocol]
+# Feedback availability delay in seconds (D = 5 minutes for main experiment)
+feedback_delay_sec = 300
+# Sensitivity check delay in seconds (quality only)
+zero_delay_sec = 0
+# Rolling aggregation window in seconds (W = 24 hours)
+window_sec = 86400
+# Smoothed CTR baseline: score = (c + prior_mean * prior_weight) / (n + prior_weight)
+prior_mean = 0.05
+prior_weight = 20.0
+# Strict check: disallow train/dev timestamp overlap by default
+allow_train_dev_overlap = false
+
+[schedule]
+# Ordered refresh cadences for the incremental sweep
+incremental_cadences = ["24h", "6h", "60min", "10min", "1min", "event_driven"]
+# Cadences that also run full-window recomputation for correctness & cost comparison
+full_recompute_cadences = ["60min", "10min"]
+# Cadences that also run zero-delay sensitivity check (quality only)
+zero_delay_cadences = ["60min", "10min"]
+# Primary engineering comparison pair
+primary_baseline = "60min"
+primary_candidate = "10min"
+
+[evaluation]
+# Deterministic seed for tie-breaking, bootstrap, and round shuffling
+seed = 42
+# Paired user-clustered bootstrap replicates
+bootstrap_replicates = 1000
+# Cutoff for nDCG@k
+ndcg_k = 10
+
+[benchmark]
+# Formal measured rounds per (config, path); each round runs in isolated subprocesses in shuffled order
+rounds = 3
+# Untimed warmup passes per subprocess before formal measurement
+warmup_runs = 1
+# Minimum CPU seconds per timed measurement block; replays repeat and scale down if faster
+min_measure_cpu_sec = 0.30
+# Upper cap on automatic repeat factor
+max_repeat_count = 2000
+# Single-threaded execution for reproducibility
+num_threads = 1

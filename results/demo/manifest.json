@@ -1,0 +1,244 @@
+{
+  "dataset_mode": "SYNTHETIC",
+  "is_synthetic": true,
+  "command": "python -m freshness demo --config configs/main.toml --out results/demo",
+  "output_dir": "results/demo",
+  "config": {
+    "feedback_delay_sec": 300,
+    "zero_delay_sec": 0,
+    "window_sec": 86400,
+    "prior_mean": 0.05,
+    "prior_weight": 20.0,
+    "allow_train_dev_overlap": false,
+    "incremental_cadences": [
+      "24h",
+      "6h",
+      "60min",
+      "10min",
+      "1min",
+      "event_driven"
+    ],
+    "full_recompute_cadences": [
+      "60min",
+      "10min"
+    ],
+    "zero_delay_cadences": [
+      "60min",
+      "10min"
+    ],
+    "primary_baseline": "60min",
+    "primary_candidate": "10min",
+    "seed": 42,
+    "bootstrap_replicates": 1000,
+    "ndcg_k": 10,
+    "rounds": 3,
+    "warmup_runs": 1,
+    "min_measure_cpu_sec": 0.3,
+    "max_repeat_count": 2000,
+    "num_threads": 1
+  },
+  "environment": {
+    "run_timestamp_utc": "2026-12-27T19:20:25Z",
+    "package_version": "0.1.0",
+    "git_revision": "untracked",
+    "os": {
+      "system": "Windows",
+      "release": "11",
+      "machine": "AMD64"
+    },
+    "hardware": {
+      "cpu_model": "AMD EPYC 7763 64-Core Processor",
+      "physical_cores": 8,
+      "logical_cores": 16,
+      "total_ram_gib": 63.95
+    },
+    "runtime": {
+      "python_version": "3.12.10",
+      "num_threads_configured": 1,
+      "thread_env": {
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "1",
+        "VECLIB_MAXIMUM_THREADS": "1"
+      }
+    },
+    "dependencies": {
+      "numpy": "2.5.5",
+      "psutil": "7.2.2",
+      "matplotlib": "3.11.2",
+      "pytest": "9.2.0"
+    },
+    "rss_sampling": {
+      "metric": "psutil.Process.memory_info().peak_wset (MiB)",
+      "includes_loaded_input": true,
+      "note": "Process peak working set sampled inside each isolated benchmark subprocess. Includes Python runtime and pre-loaded input arrays; must not be interpreted as standalone feature-table size."
+    }
+  },
+  "input_sources": {
+    "mode": "SYNTHETIC",
+    "warning": "SYNTHETIC DEMO DATA ONLY. Generated offline to validate pipeline correctness, timing harness, bootstrap, and plotting. Not real MIND-small results.",
+    "generator_params": {
+      "seed": 42,
+      "n_train": 3600,
+      "n_dev": 2400,
+      "n_users": 450,
+      "n_evergreen": 120,
+      "n_burst_articles": 480
+    }
+  },
+  "split_stats": {
+    "train": {
+      "request_count": 3600,
+      "unique_users": 441,
+      "total_candidates": 84261,
+      "unique_news_ids": 356,
+      "total_clicks": 4627,
+      "zero_click_requests": 46,
+      "multi_click_requests": 788,
+      "avg_candidates_per_request": 23.4058,
+      "click_rate_per_candidate": 0.054913,
+      "start_time_utc_naive": "2025-01-01 00:00:55",
+      "end_time_utc_naive": "2025-01-01 23:59:43",
+      "start_ts": 1735689655,
+      "end_ts": 1735775983,
+      "hourly_request_counts": {
+        "2025-01-01 00:00": 53,
+        "2025-01-01 01:00": 37,
+        "2025-01-01 02:00": 31,
+        "2025-01-01 03:00": 34,
+        "2025-01-01 04:00": 44,
+        "2025-01-01 05:00": 55,
+        "2025-01-01 06:00": 92,
+        "2025-01-01 07:00": 157,
+        "2025-01-01 08:00": 221,
+        "2025-01-01 09:00": 223,
+        "2025-01-01 10:00": 245,
+        "2025-01-01 11:00": 220,
+        "2025-01-01 12:00": 224,
+        "2025-01-01 13:00": 205,
+        "2025-01-01 14:00": 217,
+        "2025-01-01 15:00": 205,
+        "2025-01-01 16:00": 225,
+        "2025-01-01 17:00": 228,
+        "2025-01-01 18:00": 218,
+        "2025-01-01 19:00": 198,
+        "2025-01-01 20:00": 168,
+        "2025-01-01 21:00": 120,
+        "2025-01-01 22:00": 94,
+        "2025-01-01 23:00": 86
+      },
+      "anomalies": {
+        "total_raw_lines": 3600,
+        "blank_lines_skipped": 0,
+        "malformed_row_count": 0,
+        "duplicate_request_key_count": 0,
+        "invalid_candidate_token_count": 0,
+        "empty_candidates_count": 0,
+        "duplicate_candidate_in_impression_count": 0,
+        "handling_rules": "Synthetic generator produces clean labeled records directly."
+      }
+    },
+    "dev": {
+      "request_count": 2400,
+      "unique_users": 425,
+      "total_candidates": 56476,
+      "unique_news_ids": 393,
+      "total_clicks": 3126,
+      "zero_click_requests": 31,
+      "multi_click_requests": 562,
+      "avg_candidates_per_request": 23.5317,
+      "click_rate_per_candidate": 0.055351,
+      "start_time_utc_naive": "2025-01-02 00:00:23",
+      "end_time_utc_naive": "2025-01-02 23:59:55",
+      "start_ts": 1735776023,
+      "end_ts": 1735862395,
+      "hourly_request_counts": {
+        "2025-01-02 00:00": 38,
+        "2025-01-02 01:00": 30,
+        "2025-01-02 02:00": 23,
+        "2025-01-02 03:00": 20,
+        "2025-01-02 04:00": 22,
+        "2025-01-02 05:00": 37,
+        "2025-01-02 06:00": 52,
+        "2025-01-02 07:00": 102,
+        "2025-01-02 08:00": 135,
+        "2025-01-02 09:00": 150,
+        "2025-01-02 10:00": 139,
+        "2025-01-02 11:00": 140,
+        "2025-01-02 12:00": 137,
+        "2025-01-02 13:00": 141,
+        "2025-01-02 14:00": 133,
+        "2025-01-02 15:00": 144,
+        "2025-01-02 16:00": 150,
+        "2025-01-02 17:00": 187,
+        "2025-01-02 18:00": 161,
+        "2025-01-02 19:00": 132,
+        "2025-01-02 20:00": 103,
+        "2025-01-02 21:00": 85,
+        "2025-01-02 22:00": 88,
+        "2025-01-02 23:00": 51
+      },
+      "anomalies": {
+        "total_raw_lines": 2400,
+        "blank_lines_skipped": 0,
+        "malformed_row_count": 0,
+        "duplicate_request_key_count": 0,
+        "invalid_candidate_token_count": 0,
+        "empty_candidates_count": 0,
+        "duplicate_candidate_in_impression_count": 0,
+        "handling_rules": "Synthetic generator produces clean labeled records directly."
+      }
+    }
+  },
+  "overlap_report": {
+    "train_max_time_utc_naive": "2025-01-01 23:59:43",
+    "dev_start_midnight_utc_naive": "2025-01-02 00:00:00",
+    "dev_min_time_utc_naive": "2025-01-02 00:00:23",
+    "dev_max_time_utc_naive": "2025-01-02 23:59:55",
+    "train_requests_at_or_after_dev_min": 0,
+    "train_requests_at_or_after_dev_midnight": 0,
+    "exact_cross_split_duplicate_records": 0,
+    "shared_impression_id_strings_across_splits": 2400,
+    "note_on_shared_imp_ids": "Requests are keyed by (split, impression_id), so independent numeric IDs restarting per split in MIND do not collide.",
+    "initial_window_coverage": {
+      "delay_0s": {
+        "train_requests_in_initial_window": 3600,
+        "initial_window_span_hours": 23.98,
+        "trailing_train_requests_arriving_in_dev": 0
+      },
+      "delay_300s": {
+        "train_requests_in_initial_window": 3579,
+        "initial_window_span_hours": 23.88,
+        "trailing_train_requests_arriving_in_dev": 21
+      }
+    }
+  },
+  "dev_alignment_sha256": "2b4b5f1dd86aad2f9c472cd200dca40f88285e5f8b96f3689cd69685e7a1d780",
+  "equivalence_checks": {
+    "60min": {
+      "incremental_config": "60min_inc",
+      "full_config": "60min_full",
+      "state_identical": true,
+      "ranking_identical": true,
+      "abs_ndcg10_diff": 0.0,
+      "abs_mrr_diff": 0.0,
+      "ranking_sha256": "27a321aa17b87085f47559587770811b774ec9550c076880eba84b3d4eda62ae"
+    },
+    "10min": {
+      "incremental_config": "10min_inc",
+      "full_config": "10min_full",
+      "state_identical": true,
+      "ranking_identical": true,
+      "abs_ndcg10_diff": 0.0,
+      "abs_mrr_diff": 0.0,
+      "ranking_sha256": "556b475ad8999e0ec27459e16188c1f6a03ef1f4a6899ec5da4b4fcc75b1beb7"
+    }
+  },
+  "artifacts": {
+    "quality_csv": "quality.csv",
+    "comparisons_csv": "comparisons.csv",
+    "runs_csv": "runs.csv",
+    "summary_csv": "summary.csv"
+  }
+}
