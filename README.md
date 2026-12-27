@@ -52,9 +52,9 @@ Synthetic outputs are explicitly labeled `SYNTHETIC` in `manifest.json` and figu
 
 Raw MIND-small files are intentionally excluded from this repository. To run the real benchmark:
 
-1. Visit the official Microsoft News Dataset page: <https://msnews.github.io/>
-2. Review and accept the **Microsoft Research License Terms** directly.
-3. Download the **MIND-small** training and validation archives (`MINDsmall_train.zip` and `MINDsmall_dev.zip`).
+1. Visit the official Microsoft News Dataset page (<https://msnews.github.io/>), which links to the gated Hugging Face dataset host (<https://huggingface.co/datasets/yjw1029/MIND>).
+2. Sign in with a Hugging Face account and accept the **Microsoft Research License Terms** directly on the dataset card.
+3. Download `MINDsmall_train.zip` and `MINDsmall_dev.zip` from the `data/` directory.
 4. Place the archives (or extracted `train/behaviors.tsv` and `dev/behaviors.tsv`) into `data/raw/`:
    - `data/raw/MINDsmall_train.zip` and `data/raw/MINDsmall_dev.zip`, **or**
    - `data/raw/train/behaviors.tsv` and `data/raw/dev/behaviors.tsv`.
@@ -69,6 +69,15 @@ If either file is missing, `freshness run` exits immediately with an explicit `F
 ```
 
 `freshness report` reads only the summary CSV/JSON files inside `--input` and never re-reads raw behavior logs.
+
+### 3.3 Headline Results on Real MIND-small (`results/mind-small/`)
+
+Evaluated on all `73,152` `dev` impressions (`50,000` users, `2,740,998` candidate rows, `0` anomalies, `0` train/dev overlap) at `W = 24 h`, `D = 300 s`:
+
+- **Primary freshness comparison (`10min` vs. `60min`, incremental)**: `ΔnDCG@10 = +0.004009` (95% user-clustered bootstrap CI `[+0.003300, +0.004710]`), `ΔMRR = +0.004020` (95% CI `[+0.003319, +0.004760]`), at only **`1.14×`** feature-maintenance CPU (`0.003560` vs. `0.003122 s / 10k req`). Moving from `24h` to `10min` captures **`97.8%`** of the full `24h -> event_driven` nDCG@10 gain (`0.340622 -> 0.399810` vs. `0.401171`), whereas `event_driven` costs **`24.0×`** more feature-maintenance CPU than `10min` (`0.085439 s / 10k req`).
+- **Incremental vs. full-window recomputation (verified bit-identical, `max |ΔnDCG@10| = 0.0`)**: Full recomputation requires **`9.92×`** more feature-maintenance CPU at `60min` (`9.80×` rows scanned) and **`51.60×`** more feature-maintenance CPU at `10min` (`59.38×` rows scanned; `2.40×` end-to-end replay CPU).
+
+See [`docs/article.md`](docs/article.md) for the complete empirical tables, figures (`figures/mind-small/`), cost analysis, and methodological limitations.
 
 ---
 
@@ -110,7 +119,7 @@ recommendation-freshness-benchmark/
 ├── configs/
 │   └── main.toml
 ├── docs/
-│   └── article.md          # Technical article framework (populated after real MIND-small run)
+│   └── article.md          # Complete English technical article with real MIND-small results
 ├── src/freshness/
 │   ├── cli.py              # CLI entrypoints: demo, run, report
 │   ├── config.py           # TOML configuration loader
@@ -136,7 +145,7 @@ Each `demo` or `run` execution writes five artifacts to `--out`:
 - `quality.csv`: 10 rows (6 incremental + 2 full + 2 zero-delay) with nDCG@10, MRR, mean/P95 snapshot age, and cold-start candidate fraction.
 - `comparisons.csv`: paired user-clustered bootstrap deltas and 95% confidence intervals plus CPU cost differences and ratios.
 - `runs.csv`: per-round raw isolated performance rows (`8 configs × 2 paths × R rounds`, `48` rows at `R = 3`).
-- `summary.csv`: aggregated median and min–max CPU seconds, wall seconds, normalized CPU seconds per 10,000 dev requests, peak RSS, and workload counters (`candidate_rows_scanned`, `updates_applied`, `active_items`).
+- `summary.csv`: aggregated median and min–max CPU seconds, wall seconds, normalized CPU seconds per 10,000 dev requests, peak RSS (MiB), and workload counters (`refresh_count`, `init_rows_processed`, `added_rows_processed`, `expired_rows_processed`, `rescanned_rows_processed`, `total_rows_processed`, `scored_candidate_rows`).
 
 `freshness report` reads those files to produce three 300-DPI English figures:
 

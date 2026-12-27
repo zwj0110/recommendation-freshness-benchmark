@@ -113,8 +113,8 @@ def _plot_fig1_quality_vs_staleness(data: dict[str, Any], out_path: Path) -> Non
         "1min": (0, -16, "center"),
         "10min": (-10, -18, "right"),
         "60min": (-12, -16, "right"),
-        "6h": (-8, -16, "right"),
-        "24h": (-6, 10, "right"),
+        "6h": (-10, -12, "right"),
+        "24h": (-10, -4, "right"),
     }
 
     for ax, vals, ylabel, title in (
@@ -264,10 +264,10 @@ def _plot_fig2_cost_vs_quality(data: dict[str, Any], out_path: Path) -> None:
 
     p2_offsets = {
         "24h": (0, 11, "center"),
-        "6h": (0, -16, "center"),
-        "60min": (8, -14, "left"),
-        "10min": (8, 9, "left"),
-        "1min": (-6, 10, "center"),
+        "6h": (10, -6, "left"),
+        "60min": (10, -12, "left"),
+        "10min": (-8, 10, "right"),
+        "1min": (0, 11, "center"),
         "event_driven": (-8, -16, "right"),
     }
 
