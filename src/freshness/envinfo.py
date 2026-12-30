@@ -123,6 +123,7 @@ def collect_sanitized_environment(num_threads: int) -> dict[str, Any]:
             "numpy": _pkg_version("numpy"),
             "psutil": _pkg_version("psutil"),
             "matplotlib": _pkg_version("matplotlib"),
+            "pyarrow": _pkg_version("pyarrow"),
             "pytest": _pkg_version("pytest"),
         },
         "rss_sampling": rss_sampling_description(),
@@ -134,7 +135,14 @@ def to_portable_relpath(path: Path, base_dir: Path | None = None) -> str:
     base = (base_dir or Path.cwd()).resolve()
     resolved = path.resolve()
     try:
-        rel = resolved.relative_to(base)
-        return rel.as_posix()
+        return resolved.relative_to(base).as_posix()
     except ValueError:
-        return Path(os.path.relpath(resolved, base)).as_posix()
+        pass
+    try:
+        rel = Path(os.path.relpath(resolved, base)).as_posix()
+    except ValueError:
+        return resolved.name
+    username = os.environ.get("USERNAME") or os.environ.get("USER")
+    if username and len(username) >= 3 and username.lower() in rel.lower().split("/"):
+        return resolved.name
+    return rel

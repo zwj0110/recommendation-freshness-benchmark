@@ -205,11 +205,18 @@ def run_isolated_benchmarks(
 
     with tempfile.TemporaryDirectory(prefix="freshness_bench_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
-        bundle_by_delay: dict[int, Path] = {}
-        for delay in sorted({s.delay_sec for s in cost_specs}):
-            bpath = tmp_dir / f"bundle_d{delay}.npz"
-            save_worker_bundle(bpath, dataset, delay_sec=delay)
-            bundle_by_delay[delay] = bpath
+        bundle_by_key: dict[str, Path] = {}
+        for spec in cost_specs:
+            key = "observed" if dataset.uses_observed_arrival(spec) else f"d{spec.delay_sec}"
+            if key not in bundle_by_key:
+                bpath = tmp_dir / f"bundle_{key}.npz"
+                save_worker_bundle(
+                    bpath,
+                    dataset,
+                    delay_sec=spec.delay_sec,
+                    stream=dataset.stream_for_spec(spec),
+                )
+                bundle_by_key[key] = bpath
 
         for round_idx in range(1, cfg.rounds + 1):
             tasks = [(spec, path_name) for spec in cost_specs for path_name in TIMED_PATHS]
@@ -217,13 +224,14 @@ def run_isolated_benchmarks(
             rng.shuffle(tasks)
 
             for order_idx, (spec, path_name) in enumerate(tasks, start=1):
+                bundle_key = "observed" if dataset.uses_observed_arrival(spec) else f"d{spec.delay_sec}"
                 cmd = [
                     sys.executable,
                     "-m",
                     "freshness",
                     "_worker",
                     "--bundle",
-                    str(bundle_by_delay[spec.delay_sec]),
+                    str(bundle_by_key[bundle_key]),
                     "--period-sec",
                     "none" if spec.period_sec is None else str(spec.period_sec),
                     "--implementation",
@@ -265,7 +273,7 @@ def run_isolated_benchmarks(
                         "cadence": spec.cadence,
                         "period_sec": "" if spec.period_sec is None else spec.period_sec,
                         "implementation": spec.implementation,
-                        "delay_sec": spec.delay_sec,
+                        "delay_sec": dataset.delay_label(spec),
                         "path": path_name,
                         "total_dev_requests": dataset.total_dev_requests,
                         **payload,
@@ -303,7 +311,7 @@ def run_isolated_benchmarks(
                     "cadence": spec.cadence,
                     "period_sec": "" if spec.period_sec is None else spec.period_sec,
                     "implementation": spec.implementation,
-                    "delay_sec": spec.delay_sec,
+                    "delay_sec": dataset.delay_label(spec),
                     "path": path_name,
                     "rounds": len(group_rows),
                     "total_dev_requests": dataset.total_dev_requests,

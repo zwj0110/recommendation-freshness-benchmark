@@ -54,19 +54,32 @@ def _load_results(input_dir: Path) -> dict[str, Any]:
     }
 
 
+def _delay_labels(manifest: dict[str, Any]) -> tuple[str, str]:
+    """Return (scope_delay_text, short_delay_tag) for constant delay or observed arrival_time."""
+    sources = manifest.get("input_sources", {})
+    if sources.get("arrival_time_mode") == "observed":
+        stats = sources.get("observed_arrival_delay_stats") or {}
+        mean_sec = stats.get("mean_sec")
+        if isinstance(mean_sec, (int, float)):
+            return (f"Delay: observed arrival_time (mean {mean_sec:.0f}s)", "observed arrival_time")
+        return ("Delay: observed arrival_time", "observed arrival_time")
+    delay = manifest.get("config", {}).get("feedback_delay_sec", 300)
+    return (f"Delay D = {delay}s", f"D = {delay}s")
+
+
 def _scope_line(manifest: dict[str, Any]) -> str:
     mode = manifest.get("dataset_mode", "UNKNOWN")
     dev_stats = manifest.get("split_stats", {}).get("dev", {})
     n_req = dev_stats.get("request_count", 0)
     n_users = dev_stats.get("unique_users", 0)
     cfg = manifest.get("config", {})
-    delay = cfg.get("feedback_delay_sec", 300)
     win_h = int(cfg.get("window_sec", 86400)) // 3600
     rounds = cfg.get("rounds", 3)
     prefix = "[SYNTHETIC DEMO — NOT MIND-SMALL] " if mode == "SYNTHETIC" else ""
+    delay_text, _ = _delay_labels(manifest)
     return (
         f"{prefix}Dataset: {mode} dev split ({n_req:,} requests, {n_users:,} users) | "
-        f"Window W = {win_h}h | Delay D = {delay}s | {rounds} isolated rounds"
+        f"Window W = {win_h}h | {delay_text} | {rounds} isolated rounds"
     )
 
 
@@ -117,13 +130,14 @@ def _plot_fig1_quality_vs_staleness(data: dict[str, Any], out_path: Path) -> Non
         "24h": (-10, -4, "right"),
     }
 
+    _, short_delay = _delay_labels(manifest)
     for ax, vals, ylabel, title in (
         (ax1, ndcgs, "Mean nDCG@10 (higher is better)", "A. Ranking Quality (nDCG@10) vs. Snapshot Age"),
         (ax2, mrrs, "Mean MRR — MIND definition (higher is better)", "B. Ranking Quality (MRR) vs. Snapshot Age"),
     ):
         _style_axes(ax)
         ax.set_xscale("symlog", linthresh=30.0)
-        ax.plot(ages, vals, color=COLOR_PRIMARY, linewidth=2.0, zorder=2, label="Incremental (D = 300s)")
+        ax.plot(ages, vals, color=COLOR_PRIMARY, linewidth=2.0, zorder=2, label=f"Incremental ({short_delay})")
 
         all_y = list(vals)
         for age, val, cad in zip(ages, vals, cadences):
@@ -188,7 +202,7 @@ def _plot_fig1_quality_vs_staleness(data: dict[str, Any], out_path: Path) -> Non
             0.03,
             0.05,
             (
-                f"Primary comparison (10 min − 60 min, D = 300s):\n"
+                f"Primary comparison (10 min − 60 min, {short_delay}):\n"
                 f"ΔnDCG@10 = {d_ndcg:+.5f}  (95% CI [{lo:+.5f}, {hi:+.5f}])"
             ),
             transform=ax1.transAxes,
@@ -199,7 +213,7 @@ def _plot_fig1_quality_vs_staleness(data: dict[str, Any], out_path: Path) -> Non
             0.03,
             0.05,
             (
-                f"Primary comparison (10 min − 60 min, D = 300s):\n"
+                f"Primary comparison (10 min − 60 min, {short_delay}):\n"
                 f"ΔMRR = {d_mrr:+.5f}  (95% CI [{m_lo:+.5f}, {m_hi:+.5f}])"
             ),
             transform=ax2.transAxes,
@@ -218,7 +232,7 @@ def _plot_fig1_quality_vs_staleness(data: dict[str, Any], out_path: Path) -> Non
         0.5,
         0.028,
         (
-            "Notes: Snapshot age (t − b) is logical replay time, excluding feedback delay D = 300s (effective age = t − b + D).\n"
+            f"Notes: Snapshot age (t − b) is logical replay time, excluding feedback delay ({short_delay}; effective age = t − b + delay).\n"
             "95% CIs are from 1,000 paired user-clustered bootstrap replicates (seed 42). Zero-click requests are excluded from nDCG@10 and MRR."
         ),
         ha="center",

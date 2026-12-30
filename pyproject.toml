@@ -1,12 +1,27 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "recommendation-freshness-benchmark"
-version = "0.1.0"
-description = "Reproducible offline replay benchmark evaluating data freshness, ranking quality, and computing costs on news impressions."
+version = "0.2.0"
+description = "Reproducible offline chronological replay benchmark evaluating data freshness, ranking quality, and computing costs on MIND-small or custom CSV/Parquet recommendation logs."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Wenjie Zheng" },
+]
+keywords = ["recommendation", "real-time", "data-freshness", "benchmark", "streaming", "feature-store"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0,<3.0",
@@ -15,9 +30,18 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+parquet = [
+    "pyarrow>=16.0,<25.0",
+]
 dev = [
     "pytest>=8.0,<10.0",
+    "pyarrow>=16.0,<25.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/zwj0110/recommendation-freshness-benchmark"
+Repository = "https://github.com/zwj0110/recommendation-freshness-benchmark"
+Issues = "https://github.com/zwj0110/recommendation-freshness-benchmark/issues"
 
 [project.scripts]
 freshness = "freshness.cli:main"

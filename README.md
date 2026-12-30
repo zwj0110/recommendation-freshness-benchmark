@@ -1,35 +1,51 @@
 # Recommendation Freshness vs. Computing Cost Benchmark
 
-An open, reproducible offline chronological-replay benchmark for measuring the trade-off between **online feature freshness** and **feature-maintenance computing cost** in news recommendation.
+An open, reproducible offline chronological-replay benchmark for measuring the trade-off between **online feature freshness** and **feature-maintenance computing cost** on **MIND-small** or **your own CSV/Parquet interaction logs**.
 
-This benchmark replays timestamped impression logs (`behaviors.tsv`) under a strict no-leakage visibility window, compares six refresh cadences (`24h`, `6h`, `60min`, `10min`, `1min`, `event_driven`) with `60min` vs. `10min` as the primary comparison, and contrasts **exact incremental window maintenance** against **time-indexed full-window recomputation** under identical integer counts.
+This benchmark replays timestamped impression/candidate logs under a strict no-leakage visibility window, compares six refresh cadences (`24h`, `6h`, `60min`, `10min`, `1min`, `event_driven`) with `60min` vs. `10min` as the primary comparison, and contrasts **exact incremental window maintenance** against **time-indexed full-window recomputation** under identical integer counts.
 
 > **Important protocol notice**: This project uses a custom chronological replay protocol with a single-feature rolling CTR ranker to isolate feature freshness from model complexity. Its nDCG@10 and MRR numbers are **not directly comparable** to the official MIND leaderboard.
 
 ---
 
-## 1. Environment Setup (Windows PowerShell)
+## 1. Installation & Environment Setup
 
-Python 3.12 is recommended. All commands below are executed from the `recommendation-freshness-benchmark/` directory:
+Python 3.12+ is required.
 
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.lock
-.\.venv\Scripts\python.exe -m pip install --no-deps -e .
+### Quick `pip install` (macOS / Linux / Windows)
+
+Install directly from GitHub (CSV/TSV and MIND-small work with zero extra dependencies; add `[parquet]` for Parquet files):
+
+```bash
+# Basic install (CSV/TSV + MIND-small)
+pip install "git+https://github.com/zwj0110/recommendation-freshness-benchmark.git"
+
+# With Parquet support (adds pyarrow)
+pip install "recommendation-freshness-benchmark[parquet] @ git+https://github.com/zwj0110/recommendation-freshness-benchmark.git"
 ```
 
-Or install directly from `pyproject.toml`:
+Once installed, the `freshness` CLI can be run from any directory without needing a local `configs/main.toml` (built-in protocol defaults are used unless `--config` is passed).
+
+### Local Development Setup
+
+**macOS / Linux (`bash` / `zsh`)**:
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+pytest -q
+```
+
+**Windows (PowerShell)**:
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-```
-
-Run the full automated correctness, anti-leakage, equivalence, and CLI test suite:
-
-```powershell
 .\.venv\Scripts\python.exe -m pytest -q
 ```
+
+For exact pinned dependency reproduction from the repo root, install `requirements.lock` first (`pip install -r requirements.lock && pip install --no-deps -e .`).
 
 ---
 
@@ -37,7 +53,14 @@ Run the full automated correctness, anti-leakage, equivalence, and CLI test suit
 
 Verify the complete pipeline end-to-end—including all 10 quality configurations, 48 isolated subprocess timing rounds (`8 configs × 2 paths × 3 rounds`), and 3 publication-quality figures—using the deterministic synthetic stream:
 
+```bash
+# macOS / Linux (with virtualenv activated, or after pip install)
+freshness demo --out results/demo
+freshness report --input results/demo --out figures/demo
+```
+
 ```powershell
+# Windows PowerShell (from repo root without activating .venv)
 .\.venv\Scripts\python.exe -m freshness demo --config configs/main.toml --out results/demo
 .\.venv\Scripts\python.exe -m freshness report --input results/demo --out figures/demo
 ```
@@ -46,9 +69,57 @@ Synthetic outputs are explicitly labeled `SYNTHETIC` in `manifest.json` and figu
 
 ---
 
-## 3. Running on Real MIND-small Data
+## 3. Running on Your Own Logs (Generic CSV / TSV / Parquet)
 
-### 3.1 Dataset Acquisition & License
+Any recommendation, search, ads, or retrieval team can evaluate the **refresh cadence (`24h` / `6h` / `60min` / `10min` / `1min` / `event_driven`) vs. ranking quality vs. CPU cost** curve on sampled/anonymized logs in one command.
+
+### 3.1 Input Schema
+
+One row represents one `(request, candidate item)` pair:
+
+| Column | Required | Format & Semantics |
+| --- | --- | --- |
+| `timestamp` | Yes | Impression/request time: Unix epoch seconds (`int`/`float`), ISO-8601 string (e.g. `2026-01-10T09:15:00Z`), or Parquet timestamp column |
+| `user_id` | Yes | Non-empty user identifier (string or integer; used for user-clustered bootstrap and grouping) |
+| `item_id` | Yes | Non-empty candidate item identifier (string or integer) |
+| `label` | Yes | Binary outcome (`0` or `1`; `false`/`true` also accepted) |
+| `request_id` | Optional | Explicit impression/request ID. If omitted, candidate rows are grouped by `(user_id, timestamp)` |
+| `arrival_time` | Optional | Observed per-event feedback arrival time (same formats as `timestamp`). When provided, replaces constant `D = 300 s` for all main/full runs; rows with `arrival_time < timestamp` are rejected and counted in anomalies |
+| `split` | Optional | `train` or `dev` (aliases `val`, `validation`, `eval`, `test` map to `dev`). If omitted in single-file `--input` mode, requests are auto-split chronologically (`--eval-fraction`, default `0.3`) on a strict timestamp boundary (`max(train.ts) < min(dev.ts)`) |
+
+Minimal CSV example (`logs.csv`):
+
+```csv
+timestamp,user_id,item_id,label,arrival_time
+2026-01-10T00:05:00Z,u1,item_a,1,2026-01-10T00:06:12Z
+2026-01-10T00:05:00Z,u1,item_b,0,2026-01-10T00:05:45Z
+2026-01-10T18:10:00Z,u2,item_a,1,2026-01-10T18:14:20Z
+2026-01-10T18:10:00Z,u2,item_b,0,2026-01-10T18:10:30Z
+```
+
+### 3.2 Run Benchmark and Generate Figures
+
+**Single file (`.csv`, `.tsv`, `.parquet`, or `.pq`)**:
+
+```bash
+freshness run --input path/to/logs.parquet --dataset-name my-feed --out results/my-feed
+freshness report --input results/my-feed --out figures/my-feed
+```
+
+**Explicit train/dev split files**:
+
+```bash
+freshness run --train path/to/train.csv --dev path/to/dev.csv --dataset-name my-feed --out results/my-feed
+freshness report --input results/my-feed --out figures/my-feed
+```
+
+Pass `--eval-fraction 0.25` to adjust the automatic chronological split ratio in single-file mode (when no `split` column is present), or `--config custom.toml` to customize window size `W`, cadences, or default delay `D`.
+
+---
+
+## 4. Running on Real MIND-small Data
+
+### 4.1 Dataset Acquisition & License
 
 Raw MIND-small files are intentionally excluded from this repository. To run the real benchmark:
 
@@ -61,16 +132,23 @@ Raw MIND-small files are intentionally excluded from this repository. To run the
 
 If either file is missing, `freshness run` exits immediately with an explicit `FileNotFoundError` and never silently falls back to synthetic data.
 
-### 3.2 Execute Benchmark and Generate Figures
+### 4.2 Execute Benchmark and Generate Figures
+
+```bash
+# macOS / Linux
+freshness run --data-dir data/raw --config configs/main.toml --out results/mind-small
+freshness report --input results/mind-small --out figures/mind-small
+```
 
 ```powershell
+# Windows PowerShell
 .\.venv\Scripts\python.exe -m freshness run --data-dir data/raw --config configs/main.toml --out results/mind-small
 .\.venv\Scripts\python.exe -m freshness report --input results/mind-small --out figures/mind-small
 ```
 
 `freshness report` reads only the summary CSV/JSON files inside `--input` and never re-reads raw behavior logs.
 
-### 3.3 Headline Results on Real MIND-small (`results/mind-small/`)
+### 4.3 Headline Results on Real MIND-small (`results/mind-small/`)
 
 Evaluated on all `73,152` `dev` impressions (`50,000` users, `2,740,998` candidate rows, `0` anomalies, `0` train/dev overlap) at `W = 24 h`, `D = 300 s`:
 
@@ -81,14 +159,14 @@ See [`docs/article.md`](docs/article.md) for the complete empirical tables, figu
 
 ---
 
-## 4. Experimental Protocol Summary
+## 5. Experimental Protocol Summary
 
 All protocol parameters are configured in `configs/main.toml`:
 
 | Parameter | Default | Description |
 | --- | --- | --- |
 | Rolling window `W` | `86,400 s` (24 h) | Half-open visibility window `[b - W, b)` |
-| Feedback delay `D` | `300 s` (5 min) | Arrival time `a = s + D`; zero-delay check runs `D = 0 s` on `60min` and `10min` |
+| Feedback delay `D` | `300 s` (5 min) | Arrival time `a = s + D` by default (or per-event `arrival_time` when supplied in CSV/Parquet); zero-delay check runs `D = 0 s` on `60min` and `10min` |
 | Cadences | `24h`, `6h`, `60min`, `10min`, `1min`, `event_driven` | Boundary `b = floor(t / P) * P` (UTC-naive epoch seconds) for periodic cadences; `b = t` for `event_driven` |
 | Primary comparison | `10min` vs. `60min` | Incremental implementation at `D = 300 s` |
 | Implementations | `incremental`, `full` | Both maintain exact integer `(impressions, clicks)` counts; `full` uses time-indexed binary search + `np.bincount` on `60min` and `10min` |
@@ -108,10 +186,11 @@ All protocol parameters are configured in `configs/main.toml`:
 
 ---
 
-## 5. Repository Structure and Output Artifacts
+## 6. Repository Structure and Output Artifacts
 
 ```text
 recommendation-freshness-benchmark/
+├── LICENSE                 # MIT License
 ├── README.md
 ├── pyproject.toml
 ├── requirements.lock
@@ -123,7 +202,7 @@ recommendation-freshness-benchmark/
 ├── src/freshness/
 │   ├── cli.py              # CLI entrypoints: demo, run, report
 │   ├── config.py           # TOML configuration loader
-│   ├── data.py             # Zip/TSV parser, timestamp validation, anomaly accounting
+│   ├── data.py             # MIND zip/TSV & generic CSV/Parquet loaders, validation, anomaly accounting
 │   ├── protocol.py         # Snapshot boundary math & visibility checks
 │   ├── state.py            # IncrementalState & time-indexed FullRecomputeState
 │   ├── scorer.py           # Smoothed CTR & label-free tie-breaking
@@ -141,7 +220,7 @@ recommendation-freshness-benchmark/
 
 Each `demo` or `run` execution writes five artifacts to `--out`:
 
-- `manifest.json`: dataset mode (`SYNTHETIC` or `MIND-SMALL`), input SHA-256 hashes, split counts, timestamp ranges, anomaly totals, parameters, hardware/software versions, equivalence verification results, and portable CLI command.
+- `manifest.json`: dataset mode (`SYNTHETIC`, `MIND-small`, or custom `--dataset-name`), input SHA-256 hashes, split counts, timestamp ranges, anomaly totals, parameters, hardware/software versions, equivalence verification results, and portable CLI command.
 - `quality.csv`: 10 rows (6 incremental + 2 full + 2 zero-delay) with nDCG@10, MRR, mean/P95 snapshot age, and cold-start candidate fraction.
 - `comparisons.csv`: paired user-clustered bootstrap deltas and 95% confidence intervals plus CPU cost differences and ratios.
 - `runs.csv`: per-round raw isolated performance rows (`8 configs × 2 paths × R rounds`, `48` rows at `R = 3`).
@@ -155,17 +234,23 @@ Each `demo` or `run` execution writes five artifacts to `--out`:
 
 ---
 
-## 6. Assumptions and Limitations
+## 7. Assumptions and Limitations
 
 1. **Offline impression replay**: Candidate lists come from historical logged impressions rather than live online exploration; results reflect re-ranking accuracy under fixed candidate pools and do not measure feedback-loop or position-bias shifts.
 2. **Single-feature baseline**: Using one rolling 24 h Bayesian CTR feature intentionally isolates refresh staleness from model architecture variance. Multi-feature neural or GBDT rankers may exhibit smaller or larger relative freshness sensitivity.
-3. **Constant arrival delay**: A uniform feedback delay `D = 300 s` (with a `D = 0 s` sensitivity check) approximates ingestion pipeline lag but does not model heavy-tailed late events or session-end batching.
+3. **Default constant arrival delay**: For datasets without per-event arrival timestamps (such as MIND-small), a uniform feedback delay `D = 300 s` (with a `D = 0 s` sensitivity check) approximates ingestion lag. Custom CSV/Parquet logs can supply an explicit `arrival_time` column to replay true observed variable or heavy-tailed arrival delays.
 4. **Single-process in-memory timing**: Isolated CPU measurements capture algorithmic state-maintenance cost without distributed serialization, Kafka/network I/O, or remote feature-store latency.
-5. **Dataset scope**: MIND-small spans six days (five training days + one validation day). Multi-week seasonality and cross-domain generalization require additional datasets.
+5. **Dataset scope**: MIND-small spans six days (five training days + one validation day). Multi-week seasonality and cross-domain generalization require additional datasets—now directly supported via the generic CSV/Parquet interface.
 
 ---
 
-## 7. References
+## 8. License
+
+This project is licensed under the **MIT License** — see [`LICENSE`](LICENSE) for details.
+
+---
+
+## 9. References
 
 - Fangzhao Wu, Ying Qiao, Jiun-Hung Chen, Chuhan Wu, Tao Qi, Jianxun Lian, Danyang Liu, Xing Xie, Jianfeng Gao, Winnie Wu, and Ming Zhou. *MIND: A Large-scale Dataset for News Recommendation*. Proceedings of the 58th Annual Meeting of the Association for Computational Linguistics (ACL 2020), pp. 3597–3606. <https://aclanthology.org/2020.acl-main.331/>
 - Microsoft News Dataset (MIND) Official Portal & Schema Specification: <https://msnews.github.io/>

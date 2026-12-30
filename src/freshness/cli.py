@@ -11,7 +11,7 @@ from typing import Any
 
 from freshness.benchmark import execute_worker_measurement, run_isolated_benchmarks
 from freshness.config import BenchmarkConfig, build_experiment_specs, load_config
-from freshness.data import PreparedDataset, load_mind_small_dataset
+from freshness.data import PreparedDataset, load_mind_small_dataset, load_tabular_dataset
 from freshness.envinfo import collect_sanitized_environment, to_portable_relpath
 from freshness.metrics import paired_user_bootstrap
 from freshness.replay import QualityOutcome, run_quality_replay
@@ -97,7 +97,7 @@ def _execute_full_pipeline(
                 "cadence": spec.cadence,
                 "period_sec": "" if spec.period_sec is None else spec.period_sec,
                 "implementation": spec.implementation,
-                "delay_sec": spec.delay_sec,
+                "delay_sec": dataset.delay_label(spec),
                 "total_dev_requests": out.total_dev_requests,
                 "evaluated_requests": out.evaluated_requests,
                 "zero_click_requests": out.zero_click_requests,
@@ -197,7 +197,7 @@ def _execute_full_pipeline(
                 "comparison_type": comp_type,
                 "candidate_config": cand_id,
                 "baseline_config": base_id,
-                "delay_sec": cand_out.spec.delay_sec,
+                "delay_sec": dataset.delay_label(cand_out.spec),
                 "n_users": ndcg_boot.n_users,
                 "n_requests": ndcg_boot.n_requests,
                 "candidate_ndcg10": f"{cand_out.mean_ndcg10:.6f}",
@@ -330,10 +330,53 @@ def _build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--config", type=Path, default=None, help="Optional TOML config path.")
     p_demo.add_argument("--out", type=Path, required=True, help="Output directory for synthetic results.")
 
-    p_run = sub.add_parser("run", help="Run full benchmark on local MIND-small data.")
-    p_run.add_argument("--data-dir", type=Path, required=True, help="Directory holding MINDsmall zips or train/dev behaviors.tsv.")
-    p_run.add_argument("--config", type=Path, default=Path("configs/main.toml"), help="Path to TOML config.")
-    p_run.add_argument("--out", type=Path, required=True, help="Output directory for MIND-small results.")
+    p_run = sub.add_parser(
+        "run",
+        help="Run full benchmark on local MIND-small data or generic CSV/TSV/Parquet logs.",
+    )
+    p_run.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Directory holding MINDsmall zips or train/dev behaviors.tsv.",
+    )
+    p_run.add_argument(
+        "--input",
+        type=Path,
+        default=None,
+        help="Single generic CSV/TSV/Parquet file (required columns: timestamp, user_id, item_id, label).",
+    )
+    p_run.add_argument(
+        "--train",
+        type=Path,
+        default=None,
+        help="Training split CSV/TSV/Parquet file (must be paired with --dev).",
+    )
+    p_run.add_argument(
+        "--dev",
+        type=Path,
+        default=None,
+        help="Evaluation/dev split CSV/TSV/Parquet file (must be paired with --train).",
+    )
+    p_run.add_argument(
+        "--dataset-name",
+        type=str,
+        default=None,
+        help="Optional display name for custom CSV/Parquet datasets (default: input file stem).",
+    )
+    p_run.add_argument(
+        "--eval-fraction",
+        type=float,
+        default=0.3,
+        help="Chronological dev fraction for single-file --input without a 'split' column (default: 0.3).",
+    )
+    p_run.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Optional path to TOML config (defaults to configs/main.toml if present, else built-in defaults).",
+    )
+    p_run.add_argument("--out", type=Path, required=True, help="Output directory for benchmark results.")
 
     p_report = sub.add_parser("report", help="Generate figures solely from saved result CSV/JSON files.")
     p_report.add_argument("--input", type=Path, required=True, help="Result directory containing manifest.json and CSVs.")
@@ -394,24 +437,69 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.subcommand == "run":
-        cfg = load_config(args.config)
+        has_mind = args.data_dir is not None
+        has_single = args.input is not None
+        has_pair = args.train is not None or args.dev is not None
+        if sum((has_mind, has_single, has_pair)) != 1:
+            parser.error("Provide exactly one input mode: --data-dir, --input, or --train + --dev.")
+        if has_pair and (args.train is None or args.dev is None):
+            parser.error("--train and --dev must be provided together.")
+
+        cfg_path = args.config
+        if cfg_path is None and Path("configs/main.toml").is_file():
+            cfg_path = Path("configs/main.toml")
+        cfg = load_config(cfg_path)
         delays = sorted({cfg.feedback_delay_sec, cfg.zero_delay_sec})
-        dataset = load_mind_small_dataset(
-            data_dir=args.data_dir,
-            delays_sec=delays,
-            window_sec=cfg.window_sec,
-            seed=cfg.seed,
-            allow_train_dev_overlap=cfg.allow_train_dev_overlap,
-        )
-        portable_data = to_portable_relpath(args.data_dir)
-        portable_cfg = to_portable_relpath(args.config)
         portable_out = to_portable_relpath(args.out)
-        cmd_str = (
-            f"python -m freshness run --data-dir {portable_data} "
-            f"--config {portable_cfg} --out {portable_out}"
-        )
+
+        if has_mind:
+            dataset = load_mind_small_dataset(
+                data_dir=args.data_dir,
+                delays_sec=delays,
+                window_sec=cfg.window_sec,
+                seed=cfg.seed,
+                allow_train_dev_overlap=cfg.allow_train_dev_overlap,
+            )
+            cmd_parts = [
+                "python -m freshness run",
+                f"--data-dir {to_portable_relpath(args.data_dir)}",
+            ]
+        elif has_single:
+            dataset = load_tabular_dataset(
+                input_path=args.input,
+                dataset_name=args.dataset_name,
+                eval_fraction=args.eval_fraction,
+                delays_sec=delays,
+                window_sec=cfg.window_sec,
+                seed=cfg.seed,
+                allow_train_dev_overlap=cfg.allow_train_dev_overlap,
+            )
+            cmd_parts = [
+                "python -m freshness run",
+                f"--input {to_portable_relpath(args.input)}",
+            ]
+        else:
+            dataset = load_tabular_dataset(
+                train_path=args.train,
+                dev_path=args.dev,
+                dataset_name=args.dataset_name,
+                delays_sec=delays,
+                window_sec=cfg.window_sec,
+                seed=cfg.seed,
+                allow_train_dev_overlap=cfg.allow_train_dev_overlap,
+            )
+            cmd_parts = [
+                "python -m freshness run",
+                f"--train {to_portable_relpath(args.train)}",
+                f"--dev {to_portable_relpath(args.dev)}",
+            ]
+
+        if cfg_path is not None:
+            cmd_parts.append(f"--config {to_portable_relpath(cfg_path)}")
+        cmd_parts.append(f"--out {portable_out}")
+        cmd_str = " ".join(cmd_parts)
         _execute_full_pipeline(dataset, cfg, args.out, portable_command=cmd_str)
-        print(f"[MIND-small] Results written to {portable_out}")
+        print(f"[{dataset.dataset_mode}] Results written to {portable_out}")
         return 0
 
     if args.subcommand == "report":

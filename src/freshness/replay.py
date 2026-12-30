@@ -56,7 +56,7 @@ def run_quality_replay(
     check_invariants: bool = True,
 ) -> QualityOutcome:
     """Execute a full deterministic replay and compute ranking quality, staleness, and diagnostics."""
-    stream = dataset.feedback_streams[spec.delay_sec]
+    stream = dataset.stream_for_spec(spec)
     state = create_state(spec.implementation, stream=stream, window_sec=cfg.window_sec)
     state.init(dataset.start_ts)
     if check_invariants:
@@ -153,7 +153,7 @@ def run_quality_replay(
     if b_idx != n_bounds:
         raise AssertionError(f"Unprocessed boundaries remaining: {b_idx} != {n_bounds}")
 
-    effective_ages = snapshot_ages + float(spec.delay_sec)
+    effective_ages = snapshot_ages + dataset.effective_delay_sec(spec)
     evaluated_requests = int(np.sum(valid_mask))
     zero_click_requests = n_dev - evaluated_requests
 

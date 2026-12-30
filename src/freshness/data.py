@@ -1,13 +1,15 @@
-"""MIND-small behaviors.tsv loader, validation checks, and replay array preparation."""
+"""MIND-small and generic CSV/Parquet loader, validation checks, and replay array preparation."""
 
 from __future__ import annotations
 
 import calendar
 from collections import Counter
-from dataclasses import dataclass
+import csv
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import io
+import math
 from pathlib import Path
 from typing import Any, Iterable
 import zipfile
@@ -20,6 +22,17 @@ from freshness.scorer import make_tie_break_key
 from freshness.state import FeedbackStream
 
 MIND_TIME_FORMAT = "%m/%d/%Y %I:%M:%S %p"
+REQUIRED_TABULAR_COLUMNS = ("timestamp", "user_id", "item_id", "label")
+OPTIONAL_TABULAR_COLUMNS = ("request_id", "arrival_time", "split")
+KNOWN_TABULAR_COLUMNS = frozenset((*REQUIRED_TABULAR_COLUMNS, *OPTIONAL_TABULAR_COLUMNS))
+TABULAR_SPLIT_ALIASES = {
+    "train": "train",
+    "dev": "dev",
+    "val": "dev",
+    "validation": "dev",
+    "eval": "dev",
+    "test": "dev",
+}
 
 
 @dataclass(frozen=True)
@@ -30,11 +43,12 @@ class ImpressionRecord:
     ts: int
     cand_news_ids: tuple[str, ...]
     cand_labels: tuple[int, ...]
+    cand_arrival_ts: tuple[int, ...] | None = None
 
 
 @dataclass
 class PreparedDataset:
-    dataset_mode: str  # "MIND-small" | "SYNTHETIC"
+    dataset_mode: str  # "MIND-small" | "SYNTHETIC" | custom dataset name
     start_ts: int
     end_ts: int
     num_items: int
@@ -58,6 +72,28 @@ class PreparedDataset:
     input_sources: dict[str, Any]
     split_stats: dict[str, Any]
     overlap_report: dict[str, Any]
+    # Optional per-event arrival_time stream (used when tabular input supplies arrival_time)
+    observed_feedback_stream: FeedbackStream | None = None
+    observed_arrival_delay_stats: dict[str, Any] | None = None
+
+    def uses_observed_arrival(self, spec: Any) -> bool:
+        return self.observed_feedback_stream is not None and spec.group != "zero_delay_check"
+
+    def stream_for_spec(self, spec: Any) -> FeedbackStream:
+        if self.uses_observed_arrival(spec):
+            assert self.observed_feedback_stream is not None
+            return self.observed_feedback_stream
+        return self.feedback_streams[spec.delay_sec]
+
+    def effective_delay_sec(self, spec: Any) -> float:
+        if self.uses_observed_arrival(spec) and self.observed_arrival_delay_stats is not None:
+            return float(self.observed_arrival_delay_stats["mean_sec"])
+        return float(spec.delay_sec)
+
+    def delay_label(self, spec: Any) -> int | str:
+        if self.uses_observed_arrival(spec):
+            return "observed"
+        return spec.delay_sec
 
 
 @dataclass(frozen=True)
@@ -337,6 +373,68 @@ def _build_feedback_stream(
     )
 
 
+def _build_observed_feedback_stream(
+    all_records: list[ImpressionRecord],
+    item_to_idx: dict[str, int],
+    start_ts: int,
+    end_ts: int,
+    window_sec: int,
+) -> tuple[FeedbackStream, dict[str, Any]]:
+    """Build feedback stream governed by per-event observed arrival_time values."""
+    min_avail = start_ts - window_sec
+    split_ord = {"train": 0, "dev": 1}
+    events: list[tuple[int, int, int, str, int, int, int]] = []
+    lags: list[int] = []
+
+    for rec in all_records:
+        if rec.cand_arrival_ts is None:
+            raise ValueError("Missing cand_arrival_ts while building observed arrival feedback stream.")
+        s_ord = split_ord.get(rec.split, 2)
+        for j, (nid, lbl, arr_ts) in enumerate(
+            zip(rec.cand_news_ids, rec.cand_labels, rec.cand_arrival_ts)
+        ):
+            lags.append(arr_ts - rec.ts)
+            if min_avail <= arr_ts < end_ts:
+                events.append((arr_ts, rec.ts, s_ord, rec.impression_id, j, item_to_idx[nid], lbl))
+
+    events.sort(key=lambda e: (e[0], e[1], e[2], e[3], e[4]))
+
+    grouped_ts: list[int] = []
+    offsets_list: list[int] = [0]
+    n_events = len(events)
+    items = np.empty(n_events, dtype=np.int32)
+    clicks = np.empty(n_events, dtype=np.int8)
+
+    i = 0
+    while i < n_events:
+        cur_ts = events[i][0]
+        grouped_ts.append(cur_ts)
+        while i < n_events and events[i][0] == cur_ts:
+            items[i] = events[i][5]
+            clicks[i] = events[i][6]
+            i += 1
+        offsets_list.append(i)
+
+    lag_arr = np.asarray(lags, dtype=np.float64) if lags else np.asarray([0.0], dtype=np.float64)
+    stats = {
+        "event_count": len(lags),
+        "min_sec": round(float(np.min(lag_arr)), 3),
+        "mean_sec": round(float(np.mean(lag_arr)), 3),
+        "median_sec": round(float(np.median(lag_arr)), 3),
+        "p95_sec": round(float(np.percentile(lag_arr, 95)), 3),
+        "max_sec": round(float(np.max(lag_arr)), 3),
+    }
+
+    stream = FeedbackStream(
+        avail_ts=np.asarray(grouped_ts, dtype=np.int64),
+        offsets=np.asarray(offsets_list, dtype=np.int64),
+        items=items,
+        clicks=clicks,
+        num_items=len(item_to_idx),
+    )
+    return stream, stats
+
+
 def prepare_dataset_from_records(
     train_records: list[ImpressionRecord],
     dev_records: list[ImpressionRecord],
@@ -503,6 +601,43 @@ def prepare_dataset_from_records(
         for d in unique_delays
     }
 
+    observed_feedback_stream: FeedbackStream | None = None
+    observed_arrival_delay_stats: dict[str, Any] | None = None
+    if any(r.cand_arrival_ts is not None for r in all_records):
+        if not all(r.cand_arrival_ts is not None for r in all_records):
+            raise ValueError("Inconsistent arrival_time presence across train and dev records.")
+        observed_feedback_stream, observed_arrival_delay_stats = _build_observed_feedback_stream(
+            all_records=all_records,
+            item_to_idx=item_to_idx,
+            start_ts=start_ts,
+            end_ts=end_ts,
+            window_sec=window_sec,
+        )
+        in_init_obs = [
+            arr_ts
+            for r in train_sorted
+            for arr_ts in (r.cand_arrival_ts or ())
+            if (start_ts - window_sec) <= arr_ts < start_ts
+        ]
+        trailing_obs = sum(
+            1
+            for r in train_sorted
+            for arr_ts in (r.cand_arrival_ts or ())
+            if start_ts <= arr_ts < end_ts
+        )
+        initial_coverage["observed_arrival"] = {
+            "train_events_in_initial_window": len(in_init_obs),
+            "initial_window_span_hours": (
+                round((max(in_init_obs) - min(in_init_obs)) / 3600.0, 2) if in_init_obs else 0.0
+            ),
+            "trailing_train_events_arriving_in_dev": trailing_obs,
+        }
+        input_sources = {
+            **input_sources,
+            "arrival_time_mode": "observed",
+            "observed_arrival_delay_stats": observed_arrival_delay_stats,
+        }
+
     split_stats = {
         "train": compute_split_summary(train_sorted, train_anomalies) if train_sorted else {"request_count": 0},
         "dev": compute_split_summary(dev_sorted, dev_anomalies),
@@ -530,6 +665,8 @@ def prepare_dataset_from_records(
         input_sources=input_sources,
         split_stats=split_stats,
         overlap_report=overlap_report,
+        observed_feedback_stream=observed_feedback_stream,
+        observed_arrival_delay_stats=observed_arrival_delay_stats,
     )
 
 
@@ -584,8 +721,397 @@ def load_mind_small_dataset(
     )
 
 
-def save_worker_bundle(path: Path, dataset: PreparedDataset, delay_sec: int) -> None:
-    stream = dataset.feedback_streams[delay_sec]
+def parse_generic_timestamp(value: Any) -> int:
+    """Parse Unix epoch seconds, ISO-8601 strings, datetime objects, or MIND timestamps into UTC seconds."""
+    if value is None or isinstance(value, bool):
+        raise ValueError(f"Invalid timestamp value: {value!r}")
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            return int(value.astimezone(timezone.utc).timestamp())
+        return int(calendar.timegm(value.timetuple()))
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError(f"Negative timestamp value: {value}")
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"Invalid float timestamp value: {value}")
+        return int(value)
+
+    text = str(value).strip()
+    if not text:
+        raise ValueError("Empty timestamp value.")
+    try:
+        num = float(text)
+    except ValueError:
+        num = None
+    if num is not None:
+        if not math.isfinite(num) or num < 0:
+            raise ValueError(f"Invalid numeric timestamp value: {text!r}")
+        return int(num)
+
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return parse_mind_timestamp(text)
+
+    if dt.tzinfo is not None:
+        return int(dt.astimezone(timezone.utc).timestamp())
+    return int(calendar.timegm(dt.timetuple()))
+
+
+def _parse_binary_label(value: Any) -> int:
+    """Parse strict binary click/outcome labels into 0 or 1."""
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, int):
+        if value in (0, 1):
+            return value
+        raise ValueError(f"Non-binary label: {value}")
+    if isinstance(value, float):
+        if math.isfinite(value) and value in (0.0, 1.0):
+            return int(value)
+        raise ValueError(f"Non-binary label: {value}")
+    if value is None:
+        raise ValueError("Missing label")
+    text = str(value).strip()
+    if text in ("0", "1"):
+        return int(text)
+    raise ValueError(f"Non-binary label: {value!r}")
+
+
+def _read_tabular_rows(path: Path) -> tuple[list[str], Iterable[dict[str, Any]], str]:
+    """Return normalized header columns, row iterator, and format kind for CSV/TSV/Parquet files."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Input file not found: {path.as_posix()}")
+
+    suffix = path.suffix.lower()
+    if suffix in (".csv", ".tsv"):
+        delimiter = "\t" if suffix == ".tsv" else ","
+        with path.open("r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.reader(f, delimiter=delimiter)
+            raw_header = next(reader, None)
+        if not raw_header:
+            raise ValueError(f"Input file is empty or missing header row: {path.as_posix()}")
+        columns = [col.strip().lower() for col in raw_header]
+
+        def _iter_csv() -> Iterable[dict[str, Any]]:
+            with path.open("r", encoding="utf-8-sig", newline="") as f:
+                reader = csv.reader(f, delimiter=delimiter)
+                next(reader, None)
+                for row in reader:
+                    if not row or all(not cell.strip() for cell in row):
+                        continue
+                    yield {
+                        columns[idx]: row[idx] if idx < len(row) else None
+                        for idx in range(len(columns))
+                    }
+
+        return columns, _iter_csv(), suffix.lstrip(".")
+
+    if suffix in (".parquet", ".pq"):
+        try:
+            import pyarrow.parquet as pq
+        except ImportError as exc:
+            raise ImportError(
+                'Reading Parquet files requires pyarrow. Install it with: '
+                'pip install "recommendation-freshness-benchmark[parquet]"'
+            ) from exc
+
+        pf = pq.ParquetFile(path)
+        raw_names = list(pf.schema_arrow.names)
+        name_map = {raw: raw.strip().lower() for raw in raw_names}
+        columns = list(name_map.values())
+        selected_raw = [raw for raw, norm in name_map.items() if norm in KNOWN_TABULAR_COLUMNS]
+
+        def _iter_parquet() -> Iterable[dict[str, Any]]:
+            for batch in pf.iter_batches(columns=selected_raw):
+                col_lists = {
+                    name_map[raw]: batch.column(idx).to_pylist()
+                    for idx, raw in enumerate(selected_raw)
+                }
+                for row_idx in range(batch.num_rows):
+                    yield {col: vals[row_idx] for col, vals in col_lists.items()}
+
+        return columns, _iter_parquet(), "parquet"
+
+    raise ValueError(
+        f"Unsupported input format '{path.suffix}' for {path.as_posix()}. "
+        "Supported extensions: .csv, .tsv, .parquet, .pq."
+    )
+
+
+def parse_tabular_rows(
+    columns: list[str],
+    rows: Iterable[dict[str, Any]],
+    *,
+    forced_split: str | None = None,
+) -> tuple[list[ImpressionRecord], dict[str, Any], bool, bool]:
+    """Parse normalized candidate-level rows into grouped ImpressionRecords with explicit anomaly counts."""
+    col_set = set(columns)
+    missing = [c for c in REQUIRED_TABULAR_COLUMNS if c not in col_set]
+    if missing:
+        raise ValueError(
+            f"Missing required column(s): {', '.join(missing)}. "
+            f"Required columns: {', '.join(REQUIRED_TABULAR_COLUMNS)}."
+        )
+
+    has_request_id = "request_id" in col_set
+    has_arrival_time = "arrival_time" in col_set
+    use_split_column = forced_split is None and "split" in col_set
+
+    total_raw_rows = 0
+    malformed_row_count = 0
+    invalid_label_count = 0
+    invalid_arrival_time_count = 0
+    invalid_split_count = 0
+    conflicting_request_metadata_count = 0
+    duplicate_candidate_in_impression_count = 0
+
+    # Key -> [split, imp_id, user_id, ts, news_ids, labels, arrival_ts_list]
+    groups: dict[tuple[Any, ...], list[Any]] = {}
+
+    for row in rows:
+        total_raw_rows += 1
+        raw_user = row.get("user_id")
+        raw_item = row.get("item_id")
+        user_id = "" if raw_user is None else str(raw_user).strip()
+        item_id = "" if raw_item is None else str(raw_item).strip()
+        if not user_id or not item_id:
+            malformed_row_count += 1
+            continue
+
+        try:
+            ts = parse_generic_timestamp(row.get("timestamp"))
+        except ValueError:
+            malformed_row_count += 1
+            continue
+
+        try:
+            label = _parse_binary_label(row.get("label"))
+        except ValueError:
+            invalid_label_count += 1
+            continue
+
+        arr_ts: int | None = None
+        if has_arrival_time:
+            try:
+                arr_ts = parse_generic_timestamp(row.get("arrival_time"))
+            except ValueError:
+                invalid_arrival_time_count += 1
+                continue
+            if arr_ts < ts:
+                invalid_arrival_time_count += 1
+                continue
+
+        if forced_split is not None:
+            row_split = forced_split
+        elif use_split_column:
+            raw_split = row.get("split")
+            norm_split = "" if raw_split is None else str(raw_split).strip().lower()
+            mapped = TABULAR_SPLIT_ALIASES.get(norm_split)
+            if mapped is None:
+                invalid_split_count += 1
+                continue
+            row_split = mapped
+        else:
+            row_split = "all"
+
+        if has_request_id:
+            raw_req = row.get("request_id")
+            req_id = "" if raw_req is None else str(raw_req).strip()
+            if not req_id:
+                malformed_row_count += 1
+                continue
+            key: tuple[Any, ...] = (row_split, req_id)
+            imp_id = req_id
+        else:
+            key = (row_split, user_id, ts)
+            imp_id = f"{user_id}@{ts}"
+
+        entry = groups.get(key)
+        if entry is None:
+            groups[key] = [
+                row_split,
+                imp_id,
+                user_id,
+                ts,
+                [item_id],
+                [label],
+                [arr_ts] if has_arrival_time else None,
+            ]
+        else:
+            if entry[2] != user_id or entry[3] != ts:
+                conflicting_request_metadata_count += 1
+                continue
+            if item_id in entry[4]:
+                duplicate_candidate_in_impression_count += 1
+            entry[4].append(item_id)
+            entry[5].append(label)
+            if has_arrival_time:
+                entry[6].append(arr_ts)
+
+    records = [
+        ImpressionRecord(
+            split=g[0],
+            impression_id=g[1],
+            user_id=g[2],
+            ts=g[3],
+            cand_news_ids=tuple(g[4]),
+            cand_labels=tuple(g[5]),
+            cand_arrival_ts=tuple(g[6]) if has_arrival_time else None,
+        )
+        for g in groups.values()
+    ]
+
+    anomalies = {
+        "total_raw_rows": total_raw_rows,
+        "valid_request_count": len(records),
+        "malformed_row_count": malformed_row_count,
+        "invalid_label_count": invalid_label_count,
+        "invalid_arrival_time_count": invalid_arrival_time_count,
+        "invalid_split_count": invalid_split_count,
+        "conflicting_request_metadata_count": conflicting_request_metadata_count,
+        "duplicate_candidate_in_impression_count": duplicate_candidate_in_impression_count,
+        "handling_rules": (
+            "Rows with missing/invalid required fields, non-binary labels, arrival_time < timestamp, "
+            "unknown split values, or conflicting (user_id, timestamp) for the same request_id are skipped "
+            "and counted; duplicate candidate items within a single request are retained in original order "
+            "with deterministic occurrence-indexed tie-breaking."
+        ),
+    }
+    return records, anomalies, has_request_id, has_arrival_time
+
+
+def _split_records_chronologically(
+    records: list[ImpressionRecord],
+    eval_fraction: float,
+) -> tuple[list[ImpressionRecord], list[ImpressionRecord]]:
+    """Split requests chronologically on a strict timestamp boundary so max(train.ts) < min(dev.ts)."""
+    if not (0.0 < eval_fraction < 1.0):
+        raise ValueError(f"eval_fraction must be strictly between 0 and 1, got {eval_fraction}.")
+    if len(records) < 2:
+        raise ValueError("Need at least 2 valid requests to auto-split chronologically.")
+
+    ordered = sorted(records, key=lambda r: (r.ts, r.impression_id))
+    target_dev = max(1, int(round(len(ordered) * eval_fraction)))
+    cut_idx = max(1, len(ordered) - target_dev)
+    cut_ts = ordered[cut_idx].ts
+
+    # If the target index falls in the first timestamp bucket, move to the first strictly greater timestamp
+    if cut_ts == ordered[0].ts:
+        next_ts = next((r.ts for r in ordered if r.ts > ordered[0].ts), None)
+        if next_ts is None:
+            raise ValueError(
+                "Cannot auto-split chronologically because all valid requests share a single timestamp. "
+                "Provide --train/--dev or include a 'split' column."
+            )
+        cut_ts = next_ts
+
+    train_records = [replace(r, split="train") for r in ordered if r.ts < cut_ts]
+    dev_records = [replace(r, split="dev") for r in ordered if r.ts >= cut_ts]
+    return train_records, dev_records
+
+
+def load_tabular_dataset(
+    *,
+    input_path: Path | None = None,
+    train_path: Path | None = None,
+    dev_path: Path | None = None,
+    dataset_name: str | None = None,
+    eval_fraction: float = 0.3,
+    delays_sec: Iterable[int],
+    window_sec: int,
+    seed: int,
+    allow_train_dev_overlap: bool = False,
+    base_dir: Path | None = None,
+) -> PreparedDataset:
+    """Load generic CSV/TSV/Parquet interaction logs (single file or explicit train/dev pair)."""
+    if input_path is not None and (train_path is not None or dev_path is not None):
+        raise ValueError("Pass either input_path or (train_path, dev_path), not both.")
+    if input_path is None and (train_path is None or dev_path is None):
+        raise ValueError("Provide either input_path or both train_path and dev_path.")
+
+    if input_path is not None:
+        columns, rows, kind = _read_tabular_rows(input_path)
+        all_records, anomalies, has_request_id, has_arrival_time = parse_tabular_rows(columns, rows)
+        if "split" in set(columns):
+            train_records = [r for r in all_records if r.split == "train"]
+            dev_records = [r for r in all_records if r.split == "dev"]
+            split_mode = "split_column"
+        else:
+            train_records, dev_records = _split_records_chronologically(all_records, eval_fraction)
+            split_mode = f"chronological_eval_fraction_{eval_fraction:g}"
+
+        train_anomalies = {**anomalies, "split_source": "shared_input_file"}
+        dev_anomalies = {**anomalies, "split_source": "shared_input_file"}
+        mode_name = (dataset_name or input_path.stem or "custom").strip()
+        input_sources: dict[str, Any] = {
+            "input": {
+                "relative_path": to_portable_relpath(input_path, base_dir=base_dir),
+                "source_kind": kind,
+                "size_bytes": input_path.stat().st_size,
+                "sha256": sha256_file(input_path),
+            },
+            "grouping_key": "request_id" if has_request_id else "(user_id, timestamp)",
+            "split_mode": split_mode,
+            "arrival_time_mode": "observed" if has_arrival_time else "constant_delay",
+        }
+    else:
+        assert train_path is not None and dev_path is not None
+        tr_cols, tr_rows, tr_kind = _read_tabular_rows(train_path)
+        dv_cols, dv_rows, dv_kind = _read_tabular_rows(dev_path)
+        train_records, train_anomalies, tr_req_id, tr_arr = parse_tabular_rows(
+            tr_cols, tr_rows, forced_split="train"
+        )
+        dev_records, dev_anomalies, dv_req_id, dv_arr = parse_tabular_rows(
+            dv_cols, dv_rows, forced_split="dev"
+        )
+        if tr_arr != dv_arr:
+            raise ValueError(
+                "Both --train and --dev must either include or omit the 'arrival_time' column."
+            )
+        mode_name = (dataset_name or dev_path.stem or "custom").strip()
+        input_sources = {
+            "train": {
+                "relative_path": to_portable_relpath(train_path, base_dir=base_dir),
+                "source_kind": tr_kind,
+                "size_bytes": train_path.stat().st_size,
+                "sha256": sha256_file(train_path),
+            },
+            "dev": {
+                "relative_path": to_portable_relpath(dev_path, base_dir=base_dir),
+                "source_kind": dv_kind,
+                "size_bytes": dev_path.stat().st_size,
+                "sha256": sha256_file(dev_path),
+            },
+            "grouping_key": "request_id" if (tr_req_id and dv_req_id) else "(user_id, timestamp)",
+            "split_mode": "explicit_files",
+            "arrival_time_mode": "observed" if dv_arr else "constant_delay",
+        }
+
+    return prepare_dataset_from_records(
+        train_records=train_records,
+        dev_records=dev_records,
+        train_anomalies=train_anomalies,
+        dev_anomalies=dev_anomalies,
+        dataset_mode=mode_name,
+        input_sources=input_sources,
+        delays_sec=delays_sec,
+        window_sec=window_sec,
+        seed=seed,
+        allow_train_dev_overlap=allow_train_dev_overlap,
+    )
+
+
+def save_worker_bundle(
+    path: Path,
+    dataset: PreparedDataset,
+    delay_sec: int,
+    *,
+    stream: FeedbackStream | None = None,
+) -> None:
+    selected_stream = stream if stream is not None else dataset.feedback_streams[delay_sec]
     np.savez(
         path,
         meta=np.asarray(
@@ -597,10 +1123,10 @@ def save_worker_bundle(path: Path, dataset: PreparedDataset, delay_sec: int) -> 
         dev_tie_keys=dataset.dev_tie_keys,
         dev_second_ts=dataset.dev_second_ts,
         dev_second_req_offsets=dataset.dev_second_req_offsets,
-        fb_avail_ts=stream.avail_ts,
-        fb_offsets=stream.offsets,
-        fb_items=stream.items,
-        fb_clicks=stream.clicks,
+        fb_avail_ts=selected_stream.avail_ts,
+        fb_offsets=selected_stream.offsets,
+        fb_items=selected_stream.items,
+        fb_clicks=selected_stream.clicks,
     )
 
 
